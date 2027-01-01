@@ -11,9 +11,12 @@ venv/
 
 # Local databases and runtime files
 *.db
+*.db-*
 *.sqlite
 *.sqlite3
 *.log
+*.log.*
+**/backups/
 
 # Editors and operating systems
 .vscode/

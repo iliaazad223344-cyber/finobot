@@ -139,6 +139,6 @@ The bot must be an administrator of the required channel so it can check members
 - Startup stops with a clear configuration message if required credentials are missing or malformed.
 - This project is provided as a code sample. Review and test it in your own environment before using it for real transactions.
 
-## License
+## Custom Telegram Bot Development\n\nNeed a Telegram bot for your business, shop, or project? I build custom Telegram bots tailored to your requirements.\n\n**Contact me on Telegram: [@IliaAzad](https://t.me/IliaAzad)**\n\n## License
 
 No license has been specified yet. All rights are reserved by the repository owner unless a license is added.

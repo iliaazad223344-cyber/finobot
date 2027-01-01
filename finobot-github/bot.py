@@ -18,7 +18,10 @@ from telegram.ext import (Application, CommandHandler, MessageHandler, CallbackQ
 
 # ══════════════════════ تنظیمات ══════════════════════
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
+ENV_PATH = BASE_DIR / ".env"
+if not ENV_PATH.exists():
+    ENV_PATH = BASE_DIR.parent / ".env"
+load_dotenv(dotenv_path=ENV_PATH, override=False)
 
 TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
 try:
@@ -955,7 +958,7 @@ def validate_settings():
         problems.append("CHANNEL_URL must be a Telegram channel URL")
     if problems:
         raise SystemExit("FinoBot configuration error:\n- " + "\n- ".join(problems)
-                         + "\nCheck the .env file next to bot.py.")
+                         + "\nCheck the .env file next to bot.py or in the repository root.")
 
 
 # ══════════════════════ اجرا ══════════════════════

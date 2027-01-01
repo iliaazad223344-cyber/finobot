@@ -98,7 +98,7 @@ MENU_BUTTONS = (NET, VPN, BUY, STARS, GIFT, ORDERS, SUPPORT, PARTNER, ADMIN)
 MENU_COLORS = {NET: "danger"}
 
 # ══════════════════════ متن‌ها ══════════════════════
-WELCOME = "سلام، خوش اومدی ❤️\nچی لازم داری؟ از دکمه‌های پایین انتخاب کن 👇"
+PROMO_TEXT = "🤖 Need a Custom Telegram Bot?\\nI build Telegram bots tailored to your needs.\\nContact: @IliaAzad — https://t.me/IliaAzad"\nWELCOME = "سلام، خوش اومدی ❤️\\nچی لازم داری؟ از دکمه‌های پایین انتخاب کن 👇\\n\\n" + PROMO_TEXT
 PRICE_ERROR = "الان نتونستم قیمت رو بگیرم 😕 چند دقیقه دیگه دوباره امتحان کن."
 NET_INTRO = ("⚡️ نت بین‌الملل قطع شد؟ تو وصل بمون!\n\n"
              "این کانفیگ روی *نت ملی* هم وصل می‌شه 😎\n"
@@ -821,7 +821,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["state"] = "support"
             await message.reply_text("بگو ببینم چی شده؟ پیامت رو بنویس 👇", reply_markup=CANCEL)
         elif text == PARTNER:
-            await message.reply_text("دوست داری همکاری کنیم؟ 🤝\nاز پشتیبانی بهمون پیام بده.")
+            await message.reply_text("🤝 برای ساخت ربات تلگرامی اختصاصی یا همکاری، با سازنده FinoBot در ارتباط باش:\\n@IliaAzad\\nhttps://t.me/IliaAzad")
         elif text == ADMIN and is_admin:
             await show_admin_panel(message)
         return

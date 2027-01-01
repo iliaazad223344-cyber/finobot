@@ -4,6 +4,9 @@ import re
 import math
 import time
 import sqlite3
+import logging
+from pathlib import Path
+from logging.handlers import RotatingFileHandler
 from datetime import datetime, timezone, timedelta
 
 import httpx
@@ -14,14 +17,34 @@ from telegram.ext import (Application, CommandHandler, MessageHandler, CallbackQ
                           TypeHandler, ApplicationHandlerStop, ContextTypes, filters)
 
 # ══════════════════════ تنظیمات ══════════════════════
-load_dotenv(override=True)
-TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID") or 0)
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
 
-CARD_NUMBER = os.getenv("CARD_NUMBER", "")
-CARD_OWNER = os.getenv("CARD_OWNER", "")
-CHANNEL = os.getenv("CHANNEL", "")
-CHANNEL_URL = os.getenv("CHANNEL_URL", "")
+TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+try:
+    ADMIN_ID = int((os.getenv("ADMIN_ID") or "0").strip())
+except ValueError:
+    ADMIN_ID = 0
+
+CARD_NUMBER = re.sub(r"[\s-]", "", os.getenv("CARD_NUMBER", ""))
+CARD_OWNER = (os.getenv("CARD_OWNER") or "").strip()
+CHANNEL = (os.getenv("CHANNEL") or "").strip()
+CHANNEL_URL = (os.getenv("CHANNEL_URL") or "").strip()
+MAX_RECEIPT_BYTES = 10 * 1024 * 1024
+
+logger = logging.getLogger("finobot")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
+    file_handler = RotatingFileHandler(
+        BASE_DIR / "finobot.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+    logger.propagate = False
 
 # ══════════════════════ قیمت‌ها ══════════════════════
 PLANS = {"3": (14, "⭐"), "6": (18, "❤️"), "12": (32, "⚡")}          # تتر
@@ -91,8 +114,48 @@ REASONS = {"1": "عکس رسید واضح یا معتبر نیست",
            "3": "پول به حساب ما نرسیده"}
 
 # ══════════════════════ دیتابیس ══════════════════════
-db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "finobot.db"))
+DB_PATH = BASE_DIR / "finobot.db"
+BACKUP_DIR = BASE_DIR / "backups"
+
+
+def backup_database(keep=10):
+    """Create a consistent SQLite backup before opening/migrating the database."""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        return None
+
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = BACKUP_DIR / f"finobot_{stamp}.sqlite3"
+    source = sqlite3.connect(str(DB_PATH), timeout=30)
+    target = sqlite3.connect(str(backup_path), timeout=30)
+    try:
+        source.backup(target)
+        target.commit()
+    except Exception:
+        target.close()
+        backup_path.unlink(missing_ok=True)
+        raise
+    finally:
+        source.close()
+        target.close()
+
+    backups = sorted(BACKUP_DIR.glob("finobot_*.sqlite3"), reverse=True)
+    for old_backup in backups[keep:]:
+        old_backup.unlink(missing_ok=True)
+    logger.info("Database backup created: %s", backup_path.name)
+    return backup_path
+
+
+try:
+    backup_database()
+except Exception:
+    logger.exception("Database backup failed; startup will stop to protect existing data")
+    raise
+
+db = sqlite3.connect(str(DB_PATH), timeout=30)
 db.row_factory = sqlite3.Row
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("PRAGMA busy_timeout=5000")
 db.executescript("""
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT, joined REAL);
 CREATE TABLE IF NOT EXISTS orders(
@@ -196,7 +259,7 @@ async def rate_or_warn(message):
     try:
         return await get_usdt_rial()
     except Exception as error:
-        print("Nobitex error:", repr(error))
+        logger.warning("Nobitex API error: %r", error)
         await message.reply_text(PRICE_ERROR)
         return None
 
@@ -255,7 +318,7 @@ async def notify(context, text):
         try:
             await context.bot.send_message(ADMIN_ID, text)
         except Exception as error:
-            print("Notify error:", error)
+            logger.warning("Admin notification failed: %r", error)
 
 
 def admin_details(o):
@@ -342,7 +405,7 @@ async def is_member(context, user_id):
     try:
         m = await context.bot.get_chat_member(CHANNEL, user_id)
     except Exception as error:
-        print("Join check error (is the bot admin of the channel?):", error)
+        logger.warning("Channel membership check failed: %r", error)
         return False
     return (m.status in ("member", "administrator", "creator")
             or (m.status == "restricted" and m.is_member))
@@ -481,12 +544,15 @@ async def place_order(message, context, user, account):
          account, d["file_id"], d["file_type"], time.time())).lastrowid
     db.commit()
     context.user_data.clear()
-    await message.reply_text("سفارشت ثبت شد ✅\nرسید رو چک می‌کنیم و همین‌جا بهت خبر می‌دیم.",
-                             reply_markup=menu(user.id))
+    order = get_order(order_id)
+    await message.reply_text(
+        f"سفارشت ثبت شد ✅\n🧾 کد پیگیری: {code(order)}\n🕒 {when(order)}\n"
+        "رسید رو چک می‌کنیم و همین‌جا بهت خبر می‌دیم.",
+        reply_markup=menu(user.id))
     try:
         await send_receipt_to_admin(context, order_id)
     except Exception as error:
-        print(f"Receipt for order {order_id} NOT sent. ADMIN_ID={ADMIN_ID}. Error: {error!r}")
+        logger.exception("Receipt for order %s could not be sent to admin", order_id)
 
 
 async def request_vpn_test(context, message, user):
@@ -506,7 +572,7 @@ async def request_vpn_test(context, message, user):
             [[Btn("📤 ارسال کانفیگ", callback_data=f"testcfg:{user.id}")],
              [block_button(user.id)]]))
     except Exception as error:
-        print("VPN test error:", error)
+        logger.exception("VPN test request failed")
         db.execute("DELETE FROM vpn_tests WHERE user_id=?", (user.id,))
         db.commit()
         await message.reply_text("الان نشد ثبتش کنم 😕 یه کم دیگه دوباره امتحان کن.")
@@ -539,12 +605,14 @@ async def show_my_orders(message, user_id):
 
 
 async def approve_order(context, message, order_id):
-    o = get_order(order_id)
-    if not o or o["status"] != "pending":
-        await message.reply_text("این سفارش قبلاً بررسی شده.")
-        return
-    db.execute("UPDATE orders SET status='approved' WHERE id=?", (order_id,))
+    updated = db.execute(
+        "UPDATE orders SET status='approved' WHERE id=? AND status='pending'",
+        (order_id,))
     db.commit()
+    if updated.rowcount != 1:
+        await message.reply_text("این سفارش قبلاً بررسی شده یا وجود نداره.")
+        return
+    o = get_order(order_id)
     await message.reply_text(f"✅ تأیید شد. انجامش بده و بعد دکمه رو بزن.\n\n{admin_details(o)}",
                              reply_markup=done_button(o))
     extra = ("کانفیگت همین‌جا برات ارسال می‌شه." if o["gb"]
@@ -564,8 +632,13 @@ async def complete_order(context, message, order_id):
         last = db.execute("SELECT MAX(expires) FROM orders WHERE account=? "
                           "AND status='done' AND gb=0", (o["account"],)).fetchone()[0]
     expires = max(time.time(), last or 0) + days * 86400 if days else None
-    db.execute("UPDATE orders SET status='done', expires=? WHERE id=?", (expires, order_id))
+    updated = db.execute(
+        "UPDATE orders SET status='done', expires=? WHERE id=? AND status='approved'",
+        (expires, order_id))
     db.commit()
+    if updated.rowcount != 1:
+        await message.reply_text("این سفارش هم‌زمان بررسی شده؛ وضعیتش رو دوباره چک کن.")
+        return False
     await context.bot.send_message(
         o["user_id"], f"سفارشت با موفقیت انجام شد 🎉\n{product(o)}\nمرسی که به ما اعتماد کردی ❤️")
     await message.reply_text(f"خبر انجام سفارش {code(o)} برای مشتری رفت.")
@@ -573,11 +646,13 @@ async def complete_order(context, message, order_id):
 
 
 async def reject_order(context, order_id, reason):
-    o = get_order(order_id)
-    if not o or o["status"] != "pending":
-        return "این سفارش قبلاً بررسی شده."
-    db.execute("UPDATE orders SET status='rejected' WHERE id=?", (order_id,))
+    updated = db.execute(
+        "UPDATE orders SET status='rejected' WHERE id=? AND status='pending'",
+        (order_id,))
     db.commit()
+    if updated.rowcount != 1:
+        return "این سفارش قبلاً بررسی شده یا وجود نداره."
+    o = get_order(order_id)
     await context.bot.send_message(
         o["user_id"],
         f"متأسفانه سفارشت تأیید نشد 😕\nدلیلش: {reason}\n\n"
@@ -814,11 +889,23 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif state == "receipt":
         if message.photo:
-            context.user_data.update(file_id=message.photo[-1].file_id, file_type="photo")
+            photo = message.photo[-1]
+            if photo.file_size and photo.file_size > MAX_RECEIPT_BYTES:
+                await message.reply_text("حجم رسید باید کمتر از ۱۰ مگابایت باشه.", reply_markup=CANCEL)
+                return
+            context.user_data.update(file_id=photo.file_id, file_type="photo")
         elif message.document:
-            context.user_data.update(file_id=message.document.file_id, file_type="document")
+            document = message.document
+            allowed_mime_types = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+            if document.file_size and document.file_size > MAX_RECEIPT_BYTES:
+                await message.reply_text("حجم رسید باید کمتر از ۱۰ مگابایت باشه.", reply_markup=CANCEL)
+                return
+            if (document.mime_type or "").lower() not in allowed_mime_types:
+                await message.reply_text("فقط تصویر یا فایل PDF برای رسید قابل قبوله.", reply_markup=CANCEL)
+                return
+            context.user_data.update(file_id=document.file_id, file_type="document")
         else:
-            await message.reply_text("عکس رسید رو لازم دارم 📸", reply_markup=CANCEL)
+            await message.reply_text("عکس یا فایل PDF رسید رو بفرست 📸", reply_markup=CANCEL)
             return
         if context.user_data["gb"]:          # برای VPN آیدی لازم نیست
             account = f"@{user.username}" if user.username else str(user.id)
@@ -842,11 +929,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
-    print("Error:", repr(context.error))
+    error = context.error
+    if error:
+        logger.error(
+            "Unhandled Telegram update error",
+            exc_info=(type(error), error, error.__traceback__))
+    else:
+        logger.error("Unhandled Telegram update error without exception details")
+
+
+def validate_settings():
+    """Fail fast when production settings are missing or malformed."""
+    problems = []
+    if not TOKEN:
+        problems.append("BOT_TOKEN is missing")
+    if ADMIN_ID <= 0:
+        problems.append("ADMIN_ID must be a positive numeric Telegram user ID")
+    if not re.fullmatch(r"\d{16}", CARD_NUMBER):
+        problems.append("CARD_NUMBER must contain exactly 16 digits")
+    if not CARD_OWNER:
+        problems.append("CARD_OWNER is missing")
+    if not CHANNEL:
+        problems.append("CHANNEL is missing")
+    if not CHANNEL_URL.startswith(("https://t.me/", "http://t.me/")):
+        problems.append("CHANNEL_URL must be a Telegram channel URL")
+    if problems:
+        raise SystemExit("FinoBot configuration error:\n- " + "\n- ".join(problems)
+                         + "\nCheck the .env file next to bot.py.")
 
 
 # ══════════════════════ اجرا ══════════════════════
 def main():
+    validate_settings()
     app = Application.builder().token(TOKEN).build()
     app.add_handler(TypeHandler(Update, force_join), group=-1)
     app.add_handler(CommandHandler("start", start))
@@ -854,8 +968,8 @@ def main():
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND, handle_message))
     app.add_error_handler(on_error)
-    print("Bot is running...")
-    print("Admin ID:", ADMIN_ID or "NOT SET! Add ADMIN_ID to .env")
+    logger.info("FinoBot is starting")
+    logger.info("Admin ID: %s", ADMIN_ID)
     app.run_polling()
 
 

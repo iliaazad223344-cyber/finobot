@@ -1,5 +1,15 @@
 # FinoBot
 
+<div align="center">
+
+## Need a Custom Telegram Bot?
+
+**I build Telegram bots tailored to your needs.**
+
+### Contact me on Telegram: [@IliaAzad](https://t.me/IliaAzad)
+
+</div>
+
 A Persian-language Telegram shop bot built with Python. FinoBot provides a simple storefront for Telegram Premium, Stars, Gifts, VPN packages, and local-network configurations, with an admin workflow for reviewing orders and supporting customers.
 
 > This repository contains the bot source code in `finobot-github/`. Configure your own Telegram bot and payment details before running it.
